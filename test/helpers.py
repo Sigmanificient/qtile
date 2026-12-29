@@ -53,6 +53,7 @@ sleep_time = 0.005
 
 WINDOW_SCRIPT = Path(__file__).parent / "scripts" / "window.py"
 XWINDOW_SCRIPT = WINDOW_SCRIPT.with_name("xwindow.py")
+WAYLAND_WINDOW = Path(__file__).parent / "wayland_clients" / "bin" / "window"
 
 # test/scripts/window.py opens the fifo named by this environment variable and
 # writes to it once its window has reached the display server. It is a path
@@ -543,6 +544,16 @@ def x11_drain(fd, dispatch, **kwargs):
     base_drain_fd(fd, dispatch, settle=0.002)
 
 
+def wayland_drain(fd, dispatch, **kwargs):
+    """drain_fd() that does not wait for the outputs to go idle
+
+    A headless output wakes up the event loop for every frame, so every ~16 ms
+    while there is something to draw. That is less than the 20 ms of silence
+    that drain_fd() waits for, and it made sync() take ~170 ms.
+    """
+    base_drain_fd(fd, dispatch, settle=0.005)
+
+
 base_drain_fd = base.drain_fd
 
 
@@ -759,8 +770,7 @@ class TestManager:
                 # qtile would hang right after the compositor starts. Drop the
                 # inherited font map so this process builds its own.
                 pangocffi.reset_font_map()
-                if self.backend.name == "x11":
-                    base.drain_fd = x11_drain
+                base.drain_fd = x11_drain if self.backend.name == "x11" else wayland_drain
                 kore = self.backend.create()
                 os.environ.update(self.backend.env)
                 from libqtile.core.lifecycle import lifecycle
@@ -994,6 +1004,10 @@ class TestManager:
         plain = not (new_title or urgent or export_sni or print_clicks)
         if plain and self.backend.name == "x11":
             return self._start_window(lambda env: xwindow_zygote.spawn(args, env))
+        if plain and wm_type == "normal" and WAYLAND_WINDOW.exists():
+            return self._start_window(
+                lambda env: subprocess.Popen([WAYLAND_WINDOW, *args], env=env)
+            )
 
         # Pooled clients have already realized a window, and their stdin is
         # used up by the time they map one
